@@ -54,6 +54,11 @@ details{margin-top:14px;font-size:14px;color:var(--mut)}
 <button id="paste">Panodan yapıştır</button>
 <button id="next" title="Sonraki blok" style="flex:1 1 120px;font-size:44px;line-height:1;min-height:72px;background:#2f3540;color:var(--acc);border:2px solid var(--acc)">+</button>
 </div>
+<div class="row" style="margin-top:8px">
+<select id="cnt" style="flex:0 0 110px" aria-label="Blok sayısı"><option value="10">10 blok</option><option value="20" selected>20 blok</option><option value="50">50 blok</option><option value="100">100 blok</option></select>
+<button class="sec" id="bulk" style="flex:1 1 140px">Toplu tara</button>
+<button id="stop" style="display:none;background:var(--err);color:#fff">Durdur</button>
+</div>
 <div id="st" class="status"></div>
 <div id="bar" class="bar">
 <button class="sec" id="all">Hepsini kopyala (not)</button>
@@ -182,7 +187,9 @@ function renderHist(){
   h.forEach(u=>{const a=document.createElement('a');a.textContent=u;a.onclick=()=>{$('url').value=u;run()};$('hist').appendChild(a)});
 }
 
+let mode='single',bulkEnd=null,stopReq=false,busy=false;
 async function run(){
+  if(busy)return;mode='single';
   const raw=$('url').value;const p=parse(raw);
   if(!p){status('Geçerli bir Solscan linki yapıştır (örn. solscan.io/block/333).',true);return}
   status('Veriler çekiliyor…');groups=[];render();$('go').disabled=true;
@@ -201,11 +208,54 @@ async function run(){
   $('go').disabled=false;
 }
 
+
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function rpcRetry(c,m,pr){
+  for(let i=0;;i++){
+    try{return await rpc(c,m,pr)}
+    catch(e){if(i>=3||/skipped|missing|cleaned up/i.test(e.message))throw e;await sleep(800*(i+1))}
+  }
+}
+async function bulk(){
+  if(busy)return;
+  const raw=$('url').value.trim();const p=parse(raw);
+  if(!p||p.kind!=='block'||!/^\d+$/.test(p.id)){status('Toplu tarama için bir blok linki yapıştır (solscan.io/block/…).',true);return}
+  const start=Number(p.id),cnt=Number($('cnt').value),end=start+cnt-1;
+  busy=true;stopReq=false;mode='bulk';bulkEnd=null;groups=[];lastTitle='Block '+start+'–'+end;render();
+  ['go','next','bulk'].forEach(id=>$(id).disabled=true);$('stop').style.display='';
+  let done=0,lastOk=start-1;
+  try{
+    status('Bloklar listeleniyor…');
+    const slots=await rpcRetry(p.cluster,'getBlocks',[start,end]);
+    const skipped=cnt-slots.length;
+    for(const slot of slots){
+      if(stopReq)break;
+      status('Taranıyor: '+(done+1)+'/'+slots.length+' (blok '+slot+')');
+      try{
+        const b=await rpcRetry(p.cluster,'getBlock',[slot,{encoding:'json',maxSupportedTransactionVersion:0,transactionDetails:'signatures',rewards:false}]);
+        if(b){const sg=b.signatures||[];groups.push({t:'Block '+slot+' · '+sg.length+' işlem',items:[['Block Hash',b.blockhash],...sg.map((x,i)=>['Signature '+(i+1),x])]})}
+      }catch(e){groups.push({t:'Block '+slot+' · alınamadı',items:[['Hata',e.message]]})}
+      done++;lastOk=slot;
+      if(done%5===0)render();
+      await sleep(120);
+    }
+    render();
+    bulkEnd=stopReq?lastOk:end;
+    const n=groups.reduce((a,g)=>a+g.items.length,0);
+    status((stopReq?'Durduruldu. ':'')+done+' blok tarandı'+(skipped?', '+skipped+' atlanmış numara geçildi':'')+'. '+n+' değer bulundu. + ile sonraki partiye geç.');
+    lastTitle='Block '+start+'–'+bulkEnd;$('note').value=noteText();
+    const h=store.get('hist',[]).filter(x=>x!==raw);h.unshift(raw);store.set('hist',h.slice(0,10));renderHist();
+  }catch(e){render();status('Hata: '+e.message,true)}
+  busy=false;['go','next','bulk'].forEach(id=>$(id).disabled=false);$('stop').style.display='none';
+}
+$('bulk').onclick=bulk;
+$('stop').onclick=()=>{stopReq=true;status('Durduruluyor…')};
 $('go').onclick=run;
 $('next').onclick=()=>{
   let u;try{u=new URL($('url').value.trim())}catch(e){status('Önce bir blok linki yapıştır.',true);return}
   const m=u.pathname.match(/^\/block\/(\d+)/i);
   if(!m){status('+ butonu sadece blok linklerinde çalışır (solscan.io/block/…).',true);return}
+  if(mode==='bulk'&&bulkEnd!=null){u.pathname='/block/'+(bulkEnd+1);$('url').value=u.toString();bulk();return}
   u.pathname='/block/'+(Number(m[1])+1);
   $('url').value=u.toString();run();
 };
