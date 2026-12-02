@@ -55,7 +55,7 @@ details{margin-top:14px;font-size:14px;color:var(--mut)}
 <button id="next" title="Sonraki blok" style="flex:1 1 120px;font-size:44px;line-height:1;min-height:72px;background:#2f3540;color:var(--acc);border:2px solid var(--acc)">+</button>
 </div>
 <div class="row" style="margin-top:8px">
-<select id="cnt" style="flex:0 0 110px" aria-label="Blok sayısı"><option value="10">10 blok</option><option value="20" selected>20 blok</option><option value="50">50 blok</option><option value="100">100 blok</option></select>
+<select id="cnt" style="flex:0 0 110px" aria-label="Blok sayısı"><option value="10">10 blok</option><option value="20" selected>20 blok</option><option value="50">50 blok</option><option value="100">100 blok</option><option value="500">500 blok</option><option value="1000">1000 blok</option></select>
 <button class="sec" id="bulk" style="flex:1 1 140px">Toplu tara</button>
 <button id="stop" style="display:none;background:var(--err);color:#fff">Durdur</button>
 </div>
@@ -86,7 +86,9 @@ $('rpc').value=store.get('rpc','');
 $('rpc').onchange=()=>store.set('rpc',$('rpc').value.trim());
 
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),1300)}
+const AB=window.AndroidBridge||null;
 async function copy(text){
+  if(AB){try{AB.copy(text);return true}catch(e){}}
   try{await navigator.clipboard.writeText(text);return true}
   catch(e){const a=document.createElement('textarea');a.value=text;document.body.appendChild(a);a.select();let ok=false;try{ok=document.execCommand('copy')}catch(_){}a.remove();return ok}
 }
@@ -159,7 +161,8 @@ async function doAccount(c,addr,label){
 
 function render(){
   $('out').innerHTML='';
-  groups.forEach((gr,gi)=>{
+  const MAXG=100;
+  groups.slice(0,MAXG).forEach((gr,gi)=>{
     const d=document.createElement('div');d.className='grp';
     const h=document.createElement('h2');h.textContent=gr.t;d.appendChild(h);
     if(gr.items.length>1){const b=document.createElement('button');b.textContent='Bu bölümü kopyala';b.style.cssText='min-height:36px;font-size:13px;margin-bottom:6px';b.onclick=async()=>{if(await copy(gr.items.map(x=>x[1]).join('\n')))toast(gr.items.length+' satır kopyalandı')};d.appendChild(b)}
@@ -175,6 +178,7 @@ function render(){
     });
     $('out').appendChild(d);
   });
+  if(groups.length>MAXG){const m=document.createElement('div');m.className='status';m.textContent='Ekranda ilk '+MAXG+' blok gösteriliyor ('+groups.length+' blok var). Kopyalama butonları hepsini kopyalar.';$('out').appendChild(m)}
   $('bar').classList.toggle('on',groups.length>0);
   $('note').value=noteText();
 }
@@ -216,18 +220,55 @@ async function rpcRetry(c,m,pr){
     catch(e){if(i>=3||/skipped|missing|cleaned up/i.test(e.message))throw e;await sleep(800*(i+1))}
   }
 }
+function bulkUI(on){busy=on;['go','next','bulk'].forEach(id=>$(id).disabled=on);$('stop').style.display=on?'':'none'}
+function ding(ok){
+  try{navigator.vibrate&&navigator.vibrate(ok?[200,100,200]:[500])}catch(e){}
+  try{const C=window.AudioContext||window.webkitAudioContext;const c=new C();const tones=ok?[880,1320]:[440,330];
+    tones.forEach((f,k)=>{const o=c.createOscillator(),g=c.createGain();o.frequency.value=f;o.connect(g);g.connect(c.destination);const t=c.currentTime+k*0.22;g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(0.4,t+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+0.2);o.start(t);o.stop(t+0.21)})}catch(e){}
+}
+function finishBulk(raw,start,end,lastOk,stopped,done,skipped){
+  render();
+  bulkEnd=stopped?lastOk:end;
+  try{const nu=new URL(raw);nu.pathname='/block/'+(bulkEnd+1);$('url').value=nu.toString()}catch(_){}
+  const n=groups.reduce((a,g)=>a+g.items.length,0);
+  status((stopped?'Durduruldu. ':'')+done+' blok tarandı'+(skipped?', '+skipped+' atlanmış numara geçildi':'')+'. '+n+' değer bulundu. Sonraki tarama '+(bulkEnd+1)+'. bloktan başlar.');
+  lastTitle='Block '+start+'–'+bulkEnd;$('note').value=noteText();
+  const h=store.get('hist',[]).filter(x=>x!==raw);h.unshift(raw);store.set('hist',h.slice(0,10));renderHist();
+}
+let poll=null;
+function pollNative(raw){
+  clearInterval(poll);
+  poll=setInterval(()=>{
+    let st;try{st=JSON.parse(AB.bulkStatus())}catch(e){return}
+    if(st.running){status('Taranıyor (arka planda): '+st.done+'/'+(st.total||'?')+(st.slot?' (blok '+st.slot+')':''));return}
+    if(!st.finished)return;
+    clearInterval(poll);
+    if(st.error&&!st.done){bulkUI(false);status('Hata: '+st.error,true);return}
+    try{groups=JSON.parse(AB.bulkResult()||'[]')}catch(e){groups=[]}
+    mode='bulk';finishBulk(st.raw||raw,st.start,st.end,st.lastOk,st.stopped,st.done,st.skipped);
+    bulkUI(false);
+  },700);
+}
 async function bulk(){
   if(busy)return;
   const raw=$('url').value.trim();const p=parse(raw);
   if(!p||p.kind!=='block'||!/^\d+$/.test(p.id)){status('Toplu tarama için bir blok linki yapıştır (solscan.io/block/…).',true);return}
   const start=Number(p.id),cnt=Number($('cnt').value),end=start+cnt-1;
-  busy=true;stopReq=false;mode='bulk';bulkEnd=null;groups=[];lastTitle='Block '+start+'–'+end;render();
-  ['go','next','bulk'].forEach(id=>$(id).disabled=true);$('stop').style.display='';
-  let done=0,lastOk=start-1;
+  stopReq=false;mode='bulk';bulkEnd=null;groups=[];lastTitle='Block '+start+'–'+end;render();bulkUI(true);
+  if(AB&&AB.startBulk){
+    const custom=$('rpc').value.trim();
+    const eps=custom&&p.cluster==='mainnet'?[custom]:RPCS[p.cluster];
+    AB.startBulk(JSON.stringify(eps),start,cnt,raw);
+    status('Tarama arka planda başladı. Başka uygulamaya geçebilirsin, bitince bildirim gelir.');
+    pollNative(raw);return;
+  }
+  let wl=null;try{wl=await navigator.wakeLock.request('screen')}catch(e){}
+  let done=0,lastOk=start-1,skipped=0,ok=true;
   try{
     status('Bloklar listeleniyor…');
     const slots=await rpcRetry(p.cluster,'getBlocks',[start,end]);
-    const skipped=cnt-slots.length;
+    skipped=cnt-slots.length;
+    const every=cnt>100?25:5;
     for(const slot of slots){
       if(stopReq)break;
       status('Taranıyor: '+(done+1)+'/'+slots.length+' (blok '+slot+')');
@@ -236,21 +277,17 @@ async function bulk(){
         if(b){const sg=b.signatures||[];groups.push({t:'Block '+slot+' · '+sg.length+' işlem',items:[['Block Hash',b.blockhash],...sg.map((x,i)=>['Signature '+(i+1),x])]})}
       }catch(e){groups.push({t:'Block '+slot+' · alınamadı',items:[['Hata',e.message]]})}
       done++;lastOk=slot;
-      if(done%5===0)render();
+      if(done%every===0)render();
       await sleep(120);
     }
-    render();
-    bulkEnd=stopReq?lastOk:end;
-    try{const nu=new URL(raw);nu.pathname='/block/'+(bulkEnd+1);$('url').value=nu.toString()}catch(_){}
-    const n=groups.reduce((a,g)=>a+g.items.length,0);
-    status((stopReq?'Durduruldu. ':'')+done+' blok tarandı'+(skipped?', '+skipped+' atlanmış numara geçildi':'')+'. '+n+' değer bulundu. Sonraki tarama '+(bulkEnd+1)+'. bloktan başlar.');
-    lastTitle='Block '+start+'–'+bulkEnd;$('note').value=noteText();
-    const h=store.get('hist',[]).filter(x=>x!==raw);h.unshift(raw);store.set('hist',h.slice(0,10));renderHist();
-  }catch(e){render();status('Hata: '+e.message,true)}
-  busy=false;['go','next','bulk'].forEach(id=>$(id).disabled=false);$('stop').style.display='none';
+    finishBulk(raw,start,end,lastOk,stopReq,done,skipped);
+  }catch(e){ok=false;render();status('Hata: '+e.message,true)}
+  try{wl&&wl.release()}catch(e){}
+  ding(ok&&!stopReq);
+  bulkUI(false);
 }
 $('bulk').onclick=bulk;
-$('stop').onclick=()=>{stopReq=true;status('Durduruluyor…')};
+$('stop').onclick=()=>{stopReq=true;if(AB&&AB.stopBulk)AB.stopBulk();status('Durduruluyor…')};
 $('go').onclick=run;
 $('next').onclick=()=>{
   let u;try{u=new URL($('url').value.trim())}catch(e){status('Önce bir blok linki yapıştır.',true);return}
@@ -262,11 +299,12 @@ $('next').onclick=()=>{
 };
 $('url').addEventListener('keydown',e=>{if(e.key==='Enter')run()});
 $('url').addEventListener('paste',()=>setTimeout(run,50));
-$('paste').onclick=async()=>{try{const t=await navigator.clipboard.readText();$('url').value=t;run()}catch(e){status('Panoya erişim izni yok; linki kutuya uzun basıp yapıştır.',true)}};
+$('paste').onclick=async()=>{try{const t=AB?AB.paste():await navigator.clipboard.readText();$('url').value=t;run()}catch(e){status('Panoya erişim izni yok; linki kutuya uzun basıp yapıştır.',true)}};
 $('all').onclick=async()=>{if(await copy(noteText()))toast('Tüm not kopyalandı')};
 $('vals').onclick=async()=>{if(await copy(groups.flatMap(g=>g.items.map(x=>x[1])).join('\n')))toast('Değerler kopyalandı')};
 $('show').onclick=()=>{const n=$('note');n.style.display=n.style.display==='block'?'none':'block'};
 renderHist();
+if(AB&&AB.bulkStatus){try{const st=JSON.parse(AB.bulkStatus());if(st.running||(st.finished&&!st.taken)){bulkUI(true);pollNative(st.raw||'')}}catch(e){}}
 }
 </script>
 </body>

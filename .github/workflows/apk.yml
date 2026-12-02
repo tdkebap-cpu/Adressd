@@ -1,0 +1,37 @@
+name: APK derle
+on:
+  push:
+    branches: [main]
+    paths: ['index.html', 'android/**', '.github/workflows/apk.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+      - name: Web sayfasını uygulamaya kopyala
+        run: mkdir -p android/app/src/main/assets && cp index.html android/app/src/main/assets/index.html
+      - name: APK derle
+        run: gradle -p android assembleDebug --no-daemon --stacktrace
+      - run: cp android/app/build/outputs/apk/debug/app-debug.apk SolKopya.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SolKopya-apk
+          path: SolKopya.apk
+      - name: İndirme sayfasına koy
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk
+          name: SolKopya APK
+          files: SolKopya.apk
+          make_latest: true
+          body: "Telefona indir ve kur: SolKopya.apk"
