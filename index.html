@@ -241,8 +241,9 @@ async function bulk(){
     }
     render();
     bulkEnd=stopReq?lastOk:end;
+    try{const nu=new URL(raw);nu.pathname='/block/'+(bulkEnd+1);$('url').value=nu.toString()}catch(_){}
     const n=groups.reduce((a,g)=>a+g.items.length,0);
-    status((stopReq?'Durduruldu. ':'')+done+' blok tarandı'+(skipped?', '+skipped+' atlanmış numara geçildi':'')+'. '+n+' değer bulundu. + ile sonraki partiye geç.');
+    status((stopReq?'Durduruldu. ':'')+done+' blok tarandı'+(skipped?', '+skipped+' atlanmış numara geçildi':'')+'. '+n+' değer bulundu. Sonraki tarama '+(bulkEnd+1)+'. bloktan başlar.');
     lastTitle='Block '+start+'–'+bulkEnd;$('note').value=noteText();
     const h=store.get('hist',[]).filter(x=>x!==raw);h.unshift(raw);store.set('hist',h.slice(0,10));renderHist();
   }catch(e){render();status('Hata: '+e.message,true)}
