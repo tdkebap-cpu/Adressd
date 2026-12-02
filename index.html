@@ -49,6 +49,7 @@ details{margin-top:14px;font-size:14px;color:var(--mut)}
 <div class="row">
 <input id="url" placeholder="https://solscan.io/block/333" autocomplete="off">
 <button class="pri" id="go">Getir</button>
+<button id="next" title="Sonraki blok" style="font-size:22px;min-width:56px">+</button>
 </div>
 <div class="row" style="margin-top:8px">
 <button id="paste">Panodan yapıştır</button>
@@ -196,11 +197,18 @@ async function run(){
     const n=groups.reduce((a,g)=>a+g.items.length,0);
     status(n+' kopyalanabilir alan bulundu.');
     const h=store.get('hist',[]).filter(x=>x!==raw.trim());h.unshift(raw.trim());store.set('hist',h.slice(0,10));renderHist();
-  }catch(e){status('Hata: '+e.message,true)}
+  }catch(e){status(/skipped|missing/i.test(e.message)&&p.kind==='block'?'Slot '+p.id+' atlanmış, bu numarada blok yok. + ile sonrakine geç.':'Hata: '+e.message,true)}
   $('go').disabled=false;
 }
 
 $('go').onclick=run;
+$('next').onclick=()=>{
+  let u;try{u=new URL($('url').value.trim())}catch(e){status('Önce bir blok linki yapıştır.',true);return}
+  const m=u.pathname.match(/^\/block\/(\d+)/i);
+  if(!m){status('+ butonu sadece blok linklerinde çalışır (solscan.io/block/…).',true);return}
+  u.pathname='/block/'+(Number(m[1])+1);
+  $('url').value=u.toString();run();
+};
 $('url').addEventListener('keydown',e=>{if(e.key==='Enter')run()});
 $('url').addEventListener('paste',()=>setTimeout(run,50));
 $('paste').onclick=async()=>{try{const t=await navigator.clipboard.readText();$('url').value=t;run()}catch(e){status('Panoya erişim izni yok; linki kutuya uzun basıp yapıştır.',true)}};
