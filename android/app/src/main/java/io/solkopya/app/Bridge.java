@@ -40,13 +40,14 @@ public class Bridge {
     }
 
     @JavascriptInterface
-    public void startBulk(String endpointsJson, double start, int count, String raw) {
+    public void startBulk(String endpointsJson, double start, int count, String raw, String chain) {
         if (BulkState.running) return;
         Intent i = new Intent(ctx, BulkService.class);
         i.putExtra("eps", endpointsJson);
         i.putExtra("start", (long) start);
         i.putExtra("cnt", count);
         i.putExtra("raw", raw);
+        i.putExtra("chain", chain == null ? "sol" : chain);
         ctx.startForegroundService(i);
     }
 

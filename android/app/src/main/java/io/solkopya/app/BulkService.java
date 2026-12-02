@@ -45,12 +45,13 @@ public class BulkService extends Service {
         final String eps = intent.getStringExtra("eps");
         final long start = intent.getLongExtra("start", 0);
         final int cnt = intent.getIntExtra("cnt", 20);
+        final boolean evm = "evm".equals(intent.getStringExtra("chain"));
         BulkState.reset(start, start + cnt - 1, intent.getStringExtra("raw"));
-        new Thread(() -> work(eps, start, cnt), "bulk").start();
+        new Thread(() -> work(eps, start, cnt, evm), "bulk").start();
         return START_NOT_STICKY;
     }
 
-    private void work(String epsJson, long start, int cnt) {
+    private void work(String epsJson, long start, int cnt, boolean evm) {
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SolKopya:bulk");
         wl.acquire(60 * 60 * 1000L);
@@ -58,7 +59,9 @@ public class BulkService extends Service {
         try {
             JSONArray eps = new JSONArray(epsJson);
             long end = start + cnt - 1;
-            JSONArray slots = (JSONArray) rpcRetry(eps, "getBlocks", new JSONArray().put(start).put(end));
+            JSONArray slots;
+            if (evm) { slots = new JSONArray(); for (long n = start; n <= end; n++) slots.put(n); }
+            else slots = (JSONArray) rpcRetry(eps, "getBlocks", new JSONArray().put(start).put(end));
             BulkState.total = slots.length();
             BulkState.skipped = cnt - slots.length();
             for (int i = 0; i < slots.length(); i++) {
@@ -67,6 +70,20 @@ public class BulkService extends Service {
                 BulkState.slot = slot;
                 JSONObject g = new JSONObject();
                 try {
+                  if (evm) {
+                    Object r = rpcRetry(eps, "eth_getBlockByNumber", new JSONArray().put("0x" + Long.toHexString(slot)).put(false));
+                    if (r instanceof JSONObject) {
+                        JSONObject b = (JSONObject) r;
+                        JSONArray txs = b.optJSONArray("transactions");
+                        int n = txs == null ? 0 : txs.length();
+                        JSONArray items = new JSONArray();
+                        items.put(new JSONArray().put("Block Hash").put(b.optString("hash")));
+                        for (int k = 0; k < n; k++) items.put(new JSONArray().put("Tx " + (k + 1)).put(txs.getString(k)));
+                        g.put("t", "Block " + slot + " · " + n + " işlem");
+                        g.put("items", items);
+                        BulkState.add(g);
+                    }
+                  } else {
                     JSONObject cfg = new JSONObject();
                     cfg.put("encoding", "json");
                     cfg.put("maxSupportedTransactionVersion", 0);
@@ -84,6 +101,7 @@ public class BulkService extends Service {
                         g.put("items", items);
                         BulkState.add(g);
                     }
+                  }
                 } catch (Exception e) {
                     g.put("t", "Block " + slot + " · alınamadı");
                     g.put("items", new JSONArray().put(new JSONArray().put("Hata").put(String.valueOf(e.getMessage()))));

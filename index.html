@@ -43,7 +43,7 @@ details{margin-top:14px;font-size:14px;color:var(--mut)}
 <body>
 <header>
 <h1>Sol<b>Kopya</b></h1>
-<div class="sub">Solscan linkini yapıştır, kopyalanabilir tüm alanlar not olarak gelsin.</div>
+<div class="sub">Solscan, Etherscan veya BscScan linkini yapıştır, kopyalanabilir tüm alanlar not olarak gelsin.</div>
 </header>
 <main>
 <div class="row">
@@ -71,7 +71,13 @@ details{margin-top:14px;font-size:14px;color:var(--mut)}
 <summary>Ayarlar (RPC adresi)</summary>
 <p>Varsayılan herkese açık Solana RPC kullanılır. Kendi RPC'n (Helius, QuickNode vb.) varsa yaz:</p>
 <input id="rpc" placeholder="https://api.mainnet-beta.solana.com">
-<p>Desteklenen linkler: /block/…, /tx/…, /account/…, /token/… (devnet için ?cluster=devnet)</p>
+<p>Ethereum RPC (boş bırakırsan ücretsiz sunucu kullanılır):</p>
+<input id="rpc_eth" placeholder="https://ethereum-rpc.publicnode.com">
+<p>BSC RPC (boş bırakırsan ücretsiz sunucu kullanılır):</p>
+<input id="rpc_bsc" placeholder="https://bsc-rpc.publicnode.com">
+<p>Etherscan API anahtarı (adres sayfalarında son işlemler için, isteğe bağlı):</p>
+<input id="eskey" placeholder="Etherscan API key">
+<p>Desteklenen linkler: Solscan /block/…, /tx/…, /account/…, /token/… (devnet için ?cluster=devnet) · Etherscan ve BscScan /block/…, /tx/…, /address/…, /token/…</p>
 </details>
 <div class="hist" id="hist"></div>
 </main>
@@ -84,6 +90,7 @@ let groups=[], lastTitle='';
 const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 $('rpc').value=store.get('rpc','');
 $('rpc').onchange=()=>store.set('rpc',$('rpc').value.trim());
+['rpc_eth','rpc_bsc','eskey'].forEach(k=>{$(k).value=store.get(k,'');$(k).onchange=()=>store.set(k,$(k).value.trim())});
 
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),1300)}
 const AB=window.AndroidBridge||null;
@@ -99,7 +106,9 @@ function parse(raw){
   const p=u.pathname.split('/').filter(Boolean);
   const cluster=u.searchParams.get('cluster')||'mainnet';
   if(p.length<2)return null;
-  return {kind:p[0].toLowerCase(),id:decodeURIComponent(p[1]),cluster:RPCS[cluster]?cluster:'mainnet'};
+  const h=u.hostname.replace(/^www\./,'').toLowerCase();
+  const chain=h==='etherscan.io'?'eth':h==='bscscan.com'?'bsc':'sol';
+  return {kind:p[0].toLowerCase(),id:decodeURIComponent(p[1]),cluster:RPCS[cluster]?cluster:'mainnet',chain};
 }
 async function rpc(cluster,method,params){
   const custom=$('rpc').value.trim();
@@ -159,6 +168,63 @@ async function doAccount(c,addr,label){
   return {title:label+' '+addr.slice(0,8)+'…',groups:g};
 }
 
+const EVM={
+  eth:{name:'Ethereum',unit:'ETH',chainid:1,key:'rpc_eth',rpcs:['https://ethereum-rpc.publicnode.com','https://eth.llamarpc.com','https://cloudflare-eth.com']},
+  bsc:{name:'BSC',unit:'BNB',chainid:56,key:'rpc_bsc',rpcs:['https://bsc-rpc.publicnode.com','https://bsc-dataseed.bnbchain.org','https://bsc-dataseed1.binance.org']}
+};
+function evmEps(ch){const c=$(EVM[ch].key).value.trim();return c?[c]:EVM[ch].rpcs}
+async function erpc(ch,method,params){
+  let lastErr;
+  for(const ep of evmEps(ch)){
+    try{
+      const r=await fetch(ep,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+      const j=await r.json();
+      if(j.error)throw new Error(j.error.message||'RPC hatası');
+      return j.result;
+    }catch(e){lastErr=e}
+  }
+  throw lastErr||new Error('RPC erişilemedi');
+}
+async function erpcRetry(ch,m,pr){for(let i=0;;i++){try{return await erpc(ch,m,pr)}catch(e){if(i>=3)throw e;await sleep(800*(i+1))}}}
+const hx=n=>'0x'+Number(n).toString(16);
+const wei=(v,u)=>{try{return (Number(BigInt(v||'0x0'))/1e18).toString()+' '+u}catch(e){return v}};
+async function doEvmBlock(ch,num){
+  const b=await erpc(ch,'eth_getBlockByNumber',[hx(num),false]);
+  if(!b)throw new Error('Blok bulunamadı');
+  const g=[{t:EVM[ch].name+' blok bilgisi',items:[['Block Hash',b.hash],['Parent Hash',b.parentHash],['Miner / Validator',b.miner]]}];
+  if(b.timestamp)g[0].items.push(['Zaman',new Date(parseInt(b.timestamp,16)*1000).toLocaleString('tr-TR')]);
+  const tx=b.transactions||[];
+  if(tx.length)g.push({t:'İşlem hashleri ('+tx.length+')',items:tx.map((x,i)=>['Tx '+(i+1),x])});
+  return {title:EVM[ch].name+' Block '+num,groups:g};
+}
+async function doEvmTx(ch,hash){
+  const [t,r]=await Promise.all([erpc(ch,'eth_getTransactionByHash',[hash]),erpc(ch,'eth_getTransactionReceipt',[hash])]);
+  if(!t)throw new Error('İşlem bulunamadı');
+  const it=[['Tx Hash',t.hash],['Block Hash',t.blockHash],['Block No',String(parseInt(t.blockNumber,16))],['From',t.from]];
+  if(t.to)it.push(['To',t.to]);
+  if(r&&r.contractAddress)it.push(['Oluşan kontrat',r.contractAddress]);
+  if(r)it.push(['Durum',r.status==='0x1'?'Başarılı':'Başarısız']);
+  it.push(['Değer',wei(t.value,EVM[ch].unit)]);
+  const g=[{t:'İşlem bilgisi',items:it}];
+  const logs=[...new Set(((r&&r.logs)||[]).map(l=>l.address))];
+  if(logs.length)g.push({t:'Token / kontrat adresleri',items:logs.map(a=>['Kontrat',a])});
+  return {title:EVM[ch].name+' Tx '+hash.slice(0,10)+'…',groups:g};
+}
+async function doEvmAddress(ch,addr,label){
+  const [bal,code,nonce]=await Promise.all([erpc(ch,'eth_getBalance',[addr,'latest']),erpc(ch,'eth_getCode',[addr,'latest']),erpc(ch,'eth_getTransactionCount',[addr,'latest'])]);
+  const g=[{t:label+' bilgisi',items:[['Adres',addr],['Bakiye',wei(bal,EVM[ch].unit)],['Tür',code&&code!=='0x'?'Kontrat':'Cüzdan'],['Nonce',String(parseInt(nonce,16))]]}];
+  const key=$('eskey').value.trim();
+  if(key){
+    try{
+      const r=await fetch('https://api.etherscan.io/v2/api?chainid='+EVM[ch].chainid+'&module=account&action=txlist&address='+encodeURIComponent(addr)+'&page=1&offset=50&sort=desc&apikey='+encodeURIComponent(key));
+      const j=await r.json();
+      if(j.status==='1'&&Array.isArray(j.result))g.push({t:'Son işlemler ('+j.result.length+')',items:j.result.map(x=>['Blok '+x.blockNumber,x.hash])});
+      else g.push({t:'Son işlemler',items:[['Etherscan',String(j.result||j.message||'Sonuç yok')]]});
+    }catch(e){g.push({t:'Son işlemler',items:[['Etherscan',e.message]]})}
+  }
+  return {title:EVM[ch].name+' '+label+' '+addr.slice(0,8)+'…',groups:g};
+}
+
 function render(){
   $('out').innerHTML='';
   const MAXG=100;
@@ -199,7 +265,14 @@ async function run(){
   status('Veriler çekiliyor…');groups=[];render();$('go').disabled=true;
   try{
     let r;
-    if(p.kind==='block')r=await doBlock(p.cluster,p.id);
+    if(p.chain!=='sol'){
+      if(p.kind==='block'&&/^\d+$/.test(p.id))r=await doEvmBlock(p.chain,p.id);
+      else if(p.kind==='tx')r=await doEvmTx(p.chain,p.id);
+      else if(p.kind==='address')r=await doEvmAddress(p.chain,p.id,'Adres');
+      else if(p.kind==='token')r=await doEvmAddress(p.chain,p.id,'Token');
+      else throw new Error('Bu link türü henüz desteklenmiyor: /'+p.kind);
+    }
+    else if(p.kind==='block')r=await doBlock(p.cluster,p.id);
     else if(p.kind==='tx')r=await doTx(p.cluster,p.id);
     else if(p.kind==='account')r=await doAccount(p.cluster,p.id,'Hesap');
     else if(p.kind==='token')r=await doAccount(p.cluster,p.id,'Token');
@@ -252,29 +325,37 @@ function pollNative(raw){
 async function bulk(){
   if(busy)return;
   const raw=$('url').value.trim();const p=parse(raw);
-  if(!p||p.kind!=='block'||!/^\d+$/.test(p.id)){status('Toplu tarama için bir blok linki yapıştır (solscan.io/block/…).',true);return}
-  const start=Number(p.id),cnt=Number($('cnt').value),end=start+cnt-1;
+  if(!p||p.kind!=='block'||!/^\d+$/.test(p.id)){status('Toplu tarama için bir blok linki yapıştır (solscan.io, etherscan.io veya bscscan.com /block/…).',true);return}
+  const evm=p.chain!=='sol';
+  let cnt=Number($('cnt').value),capped=false;
+  if(evm&&cnt>100){cnt=100;capped=true}
+  const start=Number(p.id),end=start+cnt-1;
   stopReq=false;mode='bulk';bulkEnd=null;groups=[];lastTitle='Block '+start+'–'+end;render();bulkUI(true);
   if(AB&&AB.startBulk){
     const custom=$('rpc').value.trim();
-    const eps=custom&&p.cluster==='mainnet'?[custom]:RPCS[p.cluster];
-    AB.startBulk(JSON.stringify(eps),start,cnt,raw);
-    status('Tarama arka planda başladı. Başka uygulamaya geçebilirsin, bitince bildirim gelir.');
+    const eps=evm?evmEps(p.chain):(custom&&p.cluster==='mainnet'?[custom]:RPCS[p.cluster]);
+    AB.startBulk(JSON.stringify(eps),start,cnt,raw,evm?'evm':'sol');
+    status((capped?'Ethereum/BSC bloklarında çok işlem olduğu için 100 blokla sınırlandı. ':'')+'Tarama arka planda başladı. Başka uygulamaya geçebilirsin, bitince bildirim gelir.');
     pollNative(raw);return;
   }
   let wl=null;try{wl=await navigator.wakeLock.request('screen')}catch(e){}
   let done=0,lastOk=start-1,skipped=0,ok=true;
   try{
-    status('Bloklar listeleniyor…');
-    const slots=await rpcRetry(p.cluster,'getBlocks',[start,end]);
+    status((capped?'100 blokla sınırlandı. ':'')+'Bloklar listeleniyor…');
+    const slots=evm?Array.from({length:cnt},(_,i)=>start+i):await rpcRetry(p.cluster,'getBlocks',[start,end]);
     skipped=cnt-slots.length;
     const every=cnt>100?25:5;
     for(const slot of slots){
       if(stopReq)break;
       status('Taranıyor: '+(done+1)+'/'+slots.length+' (blok '+slot+')');
       try{
+        if(evm){
+          const b=await erpcRetry(p.chain,'eth_getBlockByNumber',[hx(slot),false]);
+          if(b){const tx=b.transactions||[];groups.push({t:'Block '+slot+' · '+tx.length+' işlem',items:[['Block Hash',b.hash],...tx.map((x,i)=>['Tx '+(i+1),x])]})}
+        }else{
         const b=await rpcRetry(p.cluster,'getBlock',[slot,{encoding:'json',maxSupportedTransactionVersion:0,transactionDetails:'signatures',rewards:false}]);
         if(b){const sg=b.signatures||[];groups.push({t:'Block '+slot+' · '+sg.length+' işlem',items:[['Block Hash',b.blockhash],...sg.map((x,i)=>['Signature '+(i+1),x])]})}
+        }
       }catch(e){groups.push({t:'Block '+slot+' · alınamadı',items:[['Hata',e.message]]})}
       done++;lastOk=slot;
       if(done%every===0)render();
