@@ -112,7 +112,7 @@ const keyStr=k=>typeof k==='string'?k:k.pubkey;
 async function doBlock(c,slot){
   const b=await rpc(c,'getBlock',[Number(slot),{encoding:'json',maxSupportedTransactionVersion:0,transactionDetails:'signatures',rewards:true}]);
   if(!b)throw new Error('Blok bulunamadı');
-  const g=[{t:'Blok bilgisi',items:[['Block',String(slot)],['Block Hash',b.blockhash],['Previous Block Hash',b.previousBlockhash],['Parent Slot',String(b.parentSlot)]]}];
+  const g=[{t:'Blok bilgisi',items:[['Block Hash',b.blockhash],['Previous Block Hash',b.previousBlockhash]]}];
   if(b.blockTime)g[0].items.push(['Block Time',new Date(b.blockTime*1000).toLocaleString('tr-TR')]);
   const sigs=b.signatures||[];
   if(sigs.length)g.push({t:`İşlem imzaları (${sigs.length})`,items:sigs.map((s,i)=>[`Signature ${i+1}`,s])});
